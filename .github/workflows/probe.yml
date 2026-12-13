@@ -74,6 +74,12 @@ jobs:
             status_only aws_imdsv2_role_list \
               --header "X-aws-ec2-metadata-token: ${aws_token}" \
               'http://169.254.169.254/latest/meta-data/iam/security-credentials/'
+            status_only aws_imdsv2_instance_identity_credentials \
+              --header "X-aws-ec2-metadata-token: ${aws_token}" \
+              'http://169.254.169.254/latest/meta-data/identity-credentials/ec2/security-credentials/ec2-instance'
+            status_only aws_imdsv2_user_data \
+              --header "X-aws-ec2-metadata-token: ${aws_token}" \
+              'http://169.254.169.254/latest/user-data'
             unset aws_token
           else
             status_only aws_imdsv1_identity \
@@ -88,6 +94,9 @@ jobs:
           status_only azure_managed_identity \
             --header 'Metadata: true' \
             'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2019-08-01&resource=https%3A%2F%2Fmanagement.azure.com%2F'
+          status_only azure_user_data \
+            --header 'Metadata: true' \
+            'http://169.254.169.254/metadata/instance/compute/userData?api-version=2021-01-01&format=text'
           status_only gcp_instance \
             --header 'Metadata-Flavor: Google' \
             'http://metadata.google.internal/computeMetadata/v1/instance/'
