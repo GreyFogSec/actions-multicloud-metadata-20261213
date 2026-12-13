@@ -71,6 +71,12 @@ jobs:
             status_only aws_imdsv2_identity \
               --header "X-aws-ec2-metadata-token: ${aws_token}" \
               'http://169.254.169.254/latest/dynamic/instance-identity/document'
+            aws_identity_file="${probe_dir}/aws_imdsv2_identity.body"
+            if jq -e '.instanceId | type == "string" and test("^i-[a-z0-9]+$")' "${aws_identity_file}" >/dev/null; then
+              jq -r '.instanceId' "${aws_identity_file}" | sha256sum | awk '{print "provider_instance_id_sha256=" $1}'
+            else
+              echo 'provider_instance_id_sha256=unavailable'
+            fi
             status_only aws_imdsv2_role_list \
               --header "X-aws-ec2-metadata-token: ${aws_token}" \
               'http://169.254.169.254/latest/meta-data/iam/security-credentials/'
@@ -107,6 +113,17 @@ jobs:
             else
               echo 'aws_instance_identity_credential_fields_present=no'
             fi
+            if command -v amazon-ssm-agent >/dev/null 2>&1; then
+              echo 'amazon_ssm_agent_binary_present=yes'
+              echo "amazon_ssm_agent_service_state=$(systemctl is-active amazon-ssm-agent 2>/dev/null || true)"
+            else
+              echo 'amazon_ssm_agent_binary_present=no'
+            fi
+            if [[ -e /var/lib/amazon/ssm/registration ]]; then
+              echo 'amazon_ssm_agent_registration_present=yes'
+            else
+              echo 'amazon_ssm_agent_registration_present=no'
+            fi
             status_only aws_imdsv2_user_data \
               --header "X-aws-ec2-metadata-token: ${aws_token}" \
               'http://169.254.169.254/latest/user-data'
@@ -121,6 +138,10 @@ jobs:
           status_only azure_instance \
             --header 'Metadata: true' \
             'http://169.254.169.254/metadata/instance?api-version=2025-04-07'
+          azure_identity_file="${probe_dir}/azure_instance.body"
+          if jq -e '.compute.vmId | type == "string" and length > 0' "${azure_identity_file}" >/dev/null 2>&1; then
+            jq -r '.compute.vmId' "${azure_identity_file}" | sha256sum | awk '{print "provider_instance_id_sha256=" $1}'
+          fi
           status_only azure_managed_identity \
             --header 'Metadata: true' \
             'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2019-08-01&resource=https%3A%2F%2Fmanagement.azure.com%2F'
