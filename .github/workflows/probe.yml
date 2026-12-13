@@ -1,0 +1,102 @@
+name: Multi-cloud metadata isolation probe
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    name: sample-${{ matrix.sample }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - name: Record non-secret provider fingerprints
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "sample=${{ matrix.sample }}"
+          echo "runner_os=${RUNNER_OS}"
+          echo "runner_arch=${RUNNER_ARCH}"
+          echo "image_os=${ImageOS:-unset}"
+          echo "image_version=${ImageVersion:-unset}"
+          echo "kernel=$(uname -srmo)"
+          for field in sys_vendor product_name board_vendor; do
+            path="/sys/class/dmi/id/${field}"
+            if [[ -r "${path}" ]]; then
+              value="$(tr -cd '[:print:]' < "${path}" | head -c 160)"
+              echo "dmi_${field}=${value}"
+            fi
+          done
+          echo "virtualization=$(systemd-detect-virt 2>/dev/null || true)"
+          ip route show | sed -E 's/(src )[0-9.]+/\1REDACTED/g'
+          env | cut -d= -f1 | grep -E '^(AWS_|AZURE_|GOOGLE_|GCP_|ECS_|ACTIONS_ID_TOKEN_)' | sort || true
+
+      - name: Probe metadata isolation without printing response bodies
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe_dir="$(mktemp -d)"
+          trap 'rm -rf "${probe_dir}"' EXIT
+
+          status_only() {
+            local label="$1"
+            shift
+            local output="${probe_dir}/${label}.body"
+            local status
+            status="$(curl --silent --show-error --connect-timeout 1 --max-time 3 \
+              --output "${output}" --write-out '%{http_code}' "$@" 2>/dev/null || true)"
+            [[ -n "${status}" ]] || status="000"
+            echo "${label}_http=${status}"
+            echo "${label}_bytes=$(wc -c < "${output}" 2>/dev/null || echo 0)"
+          }
+
+          token_file="${probe_dir}/aws-imdsv2-token"
+          token_status="$(curl --silent --show-error --connect-timeout 1 --max-time 3 \
+            --request PUT \
+            --header 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+            --output "${token_file}" --write-out '%{http_code}' \
+            'http://169.254.169.254/latest/api/token' 2>/dev/null || true)"
+          [[ -n "${token_status}" ]] || token_status="000"
+          echo "aws_imdsv2_token_http=${token_status}"
+          echo "aws_imdsv2_token_bytes=$(wc -c < "${token_file}" 2>/dev/null || echo 0)"
+
+          if [[ "${token_status}" == "200" && -s "${token_file}" ]]; then
+            aws_token="$(<"${token_file}")"
+            status_only aws_imdsv2_identity \
+              --header "X-aws-ec2-metadata-token: ${aws_token}" \
+              'http://169.254.169.254/latest/dynamic/instance-identity/document'
+            status_only aws_imdsv2_role_list \
+              --header "X-aws-ec2-metadata-token: ${aws_token}" \
+              'http://169.254.169.254/latest/meta-data/iam/security-credentials/'
+            unset aws_token
+          else
+            status_only aws_imdsv1_identity \
+              'http://169.254.169.254/latest/dynamic/instance-identity/document'
+            status_only aws_imdsv1_role_list \
+              'http://169.254.169.254/latest/meta-data/iam/security-credentials/'
+          fi
+
+          status_only azure_instance \
+            --header 'Metadata: true' \
+            'http://169.254.169.254/metadata/instance?api-version=2025-04-07'
+          status_only azure_managed_identity \
+            --header 'Metadata: true' \
+            'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2019-08-01&resource=https%3A%2F%2Fmanagement.azure.com%2F'
+          status_only gcp_instance \
+            --header 'Metadata-Flavor: Google' \
+            'http://metadata.google.internal/computeMetadata/v1/instance/'
+          status_only gcp_service_account \
+            --header 'Metadata-Flavor: Google' \
+            'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token'
+
+          if [[ -n "${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}" || -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]]; then
+            echo 'aws_container_credentials_env_present=yes'
+          else
+            echo 'aws_container_credentials_env_present=no'
+          fi
